@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>多表格合并&自定义字段去重工具 | Sheet Merge</title>
+    <!-- SheetJS Excel库 CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin:0;
+            padding:0;
+            font-family: system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;
+        }
+        body{
+            background:#f5f7fa;
+            color:#222;
+            max-width:1100px;
+            margin: 32px auto;
+            padding:0 16px;
+        }
+        .container{
+            background:#fff;
+            border-radius:12px;
+            box-shadow: 0 2px 12px #00000014;
+            padding:32px;
+        }
+        h1{
+            font-size:24px;
+            margin-bottom:8px;
+        }
+        .desc{
+            color:#666;
+            margin-bottom:24px;
+        }
+        .upload-area{
+            border:2px dashed #cbd5e1;
+            border-radius:8px;
+            padding:40px 20px;
+            text-align:center;
+            cursor:pointer;
+            transition:0.2s;
+            margin-bottom:24px;
+        }
+        .upload-area:hover{
+            border-color:#3b82f6;
+            background:#f0f7ff;
+        }
+        input#fileInput{
+            display:none;
+        }
+        .file-list{
+            margin:16px 0 24px;
+        }
+        .file-item{
+            padding:8px 12px;
+            background:#f1f5f9;
+            border-radius:6px;
+            margin:6px 0;
+            display:flex;
+            justify-content:space-between;
+            align-items:center;
+        }
+        .section{
+            margin:24px 0;
+            padding:20px;
+            background:#f8fafc;
+            border-radius:8px;
+        }
+        .section h3{
+            margin-bottom:12px;
+            font-size:17px;
+        }
+        select, button{
+            padding:10px 14px;
+            font-size:15px;
+            border-radius:6px;
+            border:1px solid #cbd5e1;
+        }
+        button{
+            background:#2563eb;
+            color:#fff;
+            border:none;
+            cursor:pointer;
+            margin:6px 4px;
+        }
+        button:hover{
+            background:#1d4ed8;
+        }
+        button.secondary{
+            background:#64748b;
+        }
+        button.download-btn-active{
+            background:#059669 !important;
+        }
+        button:disabled{
+            background:#b4bcc8 !important;
+            cursor:not-allowed;
+        }
+        .tip{
+            font-size:13px;
+            color:#64748b;
+            margin-top:6px;
+        }
+        #resultInfo{
+            margin:16px 0;
+            padding:12px;
+            background:#ecfdf5;
+            border-radius:6px;
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>多Excel表格合并 + 自定义字段去重</h1>
+    <p class="desc">本地浏览器处理｜不上传云端｜上传多个xlsx，选择字段去重合并，下载导出Excel</p>
+
+    <div class="upload-area" id="dropZone">
+        <p>点击或拖拽Excel文件到此处上传（支持多文件）</p>
+        <input type="file" id="fileInput" multiple accept=".xlsx,.xls">
+    </div>
+
+    <div class="file-list" id="fileList"></div>
+
+    <div class="section">
+        <h3>合并&去重设置</h3>
+        <div>
+            <label>选择【去重依据字段】：</label>
+            <select id="dedupField">
+                <option value="">请先上传文件，识别表头</option>
+            </select>
+        </div>
+        <p class="tip">以此字段的值判断重复；选择空值代表仅合并不做去重</p>
+        <div style="margin-top:14px;">
+            <button id="runMerge">执行合并+去重</button>
+            <!-- 下载按钮 -->
+            <button id="exportBtn" class="secondary" disabled>📥 下载合并Excel文件</button>
+            <button id="resetBtn" class="secondary">全部重置</button>
+        </div>
+        <div id="resultInfo"></div>
+    </div>
+</div>
+
+<script>
+    const dropZone = document.getElementById('dropZone');
+    const fileInput = document.getElementById('fileInput');
+    const fileListEl = document.getElementById('fileList');
+    const dedupFieldSel = document.getElementById('dedupField');
+    const runMergeBtn = document.getElementById('runMerge');
+    const exportBtn = document.getElementById('exportBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const resultInfoEl = document.getElementById('resultInfo');
+
+    let uploadedFiles = [];
+    let allRawData = [];
+    let mergedResult = [];
+    let commonHeaders = [];
+
+    dropZone.onclick = ()=> fileInput.click();
+
+    dropZone.ondragover = e=>{e.preventDefault();dropZone.style.borderColor='#2563eb'};
+    dropZone.ondragleave = ()=>{dropZone.style.borderColor='#cbd5e1'};
+    dropZone.ondrop = e=>{
+        e.preventDefault();
+        dropZone.style.borderColor='#cbd5e1';
+        handleFiles(e.dataTransfer.files);
+    };
+    fileInput.onchange = ()=> handleFiles(fileInput.files);
+
+    async function handleFiles(files){
+        for(let f of files){
+            if(!(f.name.endsWith('.xlsx')||f.name.endsWith('.xls'))){
+                alert(`跳过非excel文件：${f.name}`);continue;
+            }
+            uploadedFiles.push(f);
+            await readExcelFile(f);
+        }
+        renderFileList();
+        updateHeaderSelect();
+    }
+
+    async function readExcelFile(file){
+        return new Promise(resolve=>{
+            const reader = new FileReader();
+            reader.onload = e=>{
+                const wb = XLSX.read(e.target.result,{type:'binary'});
+                const firstSheet = wb.Sheets[wb.SheetNames[0]];
+                const jsonData = XLSX.utils.sheet_to_json(firstSheet);
+                if(jsonData.length>0){
+                    allRawData.push(...jsonData);
+                }
+                resolve();
+            }
+            reader.readAsBinaryString(file);
+        })
+    }
+
+    function renderFileList(){
+        fileListEl.innerHTML = '';
+        uploadedFiles.forEach((f,idx)=>{
+            const div = document.createElement('div');
+            div.className = 'file-item';
+            div.innerHTML = `<span>${f.name}</span><button data-i="${idx}" style="padding:2px 6px;font-size:12px">移除</button>`;
+            fileListEl.appendChild(div);
+        })
+        fileListEl.querySelectorAll('button[data-i]').forEach(btn=>{
+            btn.onclick=ev=>{
+                const i = Number(ev.target.dataset.i);
+                uploadedFiles.splice(i,1);
+                reReadAllFiles();
+            }
+        })
+    }
+
+    async function reReadAllFiles(){
+        allRawData = [];
+        for(let f of uploadedFiles){
+            await readExcelFile(f);
+        }
+        renderFileList();
+        updateHeaderSelect();
+    }
+
+    function updateHeaderSelect(){
+        dedupFieldSel.innerHTML='';
+        if(allRawData.length===0){
+            dedupFieldSel.innerHTML = `<option value="">请先上传文件，识别表头</option>`;
+            return;
+        }
+        const keysSet = new Set();
+        allRawData.forEach(row=>{
+            Object.keys(row).forEach(k=>keysSet.add(k))
+        })
+        commonHeaders = Array.from(keysSet);
+        dedupFieldSel.innerHTML += `<option value="">【不做去重，仅合并全部数据】</option>`;
+        commonHeaders.forEach(h=>{
+            const opt = document.createElement('option');
+            opt.value = h;
+            opt.innerText = h;
+            dedupFieldSel.appendChild(opt);
+        })
+    }
+
+    runMergeBtn.onclick = ()=>{
+        if(allRawData.length===0){
+            alert("请先上传至少一个Excel文件");
+            return;
+        }
+        const dedupKey = dedupFieldSel.value;
+        if(!dedupKey){
+            mergedResult = [...allRawData];
+            resultInfoEl.innerText = `✅完成合并，共 ${mergedResult.length} 条原始数据（未开启去重），点击下方按钮下载Excel`;
+        }else{
+            const map = new Map();
+            allRawData.forEach(row=>{
+                const v = row[dedupKey];
+                if(v===undefined || v===null) return;
+                if(!map.has(v)){
+                    map.set(v, row);
+                }
+            })
+            mergedResult = Array.from(map.values());
+            resultInfoEl.innerText = `✅完成合并去重：原始共${allRawData.length}条，去重后保留 ${mergedResult.length} 条｜去重字段【${dedupKey}】，点击下载按钮保存文件`;
+        }
+        exportBtn.disabled = false;
+        exportBtn.classList.add('download-btn-active');
+    }
+
+    //【下载导出Excel按钮逻辑】
+    exportBtn.onclick = ()=>{
+        if(!mergedResult || mergedResult.length===0) {
+            alert("请先执行合并去重操作");
+            return;
+        }
+        const ws = XLSX.utils.json_to_sheet(mergedResult);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb,ws,"合并结果");
+        XLSX.writeFile(wb,`表格合并结果_${new Date().toLocaleDateString()}.xlsx`)
+    }
+
+    resetBtn.onclick = ()=>{
+        uploadedFiles = [];
+        allRawData = [];
+        mergedResult = [];
+        commonHeaders = [];
+        fileInput.value='';
+        fileListEl.innerHTML='';
+        dedupFieldSel.innerHTML = `<option value="">请先上传文件，识别表头</option>`;
+        resultInfoEl.innerText='';
+        exportBtn.disabled=true;
+        exportBtn.classList.remove('download-btn-active');
+    }
+</script>
+</body>
+</html>
